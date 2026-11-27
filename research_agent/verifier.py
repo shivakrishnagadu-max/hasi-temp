@@ -21,7 +21,10 @@ _client = None
 def _gemini():
     global _client
     if _client is None:
-        _client = genai.Client(api_key=require("GEMINI_API_KEY"))
+        _client = genai.Client(
+            api_key=require("GEMINI_API_KEY"),
+            http_options=types.HttpOptions(timeout=30000),  # ms; never hang the MCP server
+        )
     return _client
 
 
@@ -42,7 +45,7 @@ def _generate(prompt: str, config=None) -> str:
             ).text or ""
         except Exception as e:  # noqa: BLE001
             last = e
-            if not any(code in str(e) for code in ("503", "UNAVAILABLE", "disconnected")):
+            if not any(code in str(e) for code in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "disconnected", "timed out")):
                 raise
             time.sleep(2 * (attempt + 1))
     raise last
