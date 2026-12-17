@@ -1,0 +1,7 @@
+<resources>
+    <color name="brand">#1E5AA8</color>
+    <color name="brand_dark">#123B73</color>
+    <color name="accent">#E8772E</color>
+    <color name="bg">#F3F5F8</color>
+    <color name="ic_bg">#1E5AA8</color>
+</resources>
