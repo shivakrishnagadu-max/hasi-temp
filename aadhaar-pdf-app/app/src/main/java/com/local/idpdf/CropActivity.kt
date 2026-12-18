@@ -2,6 +2,7 @@ package com.local.idpdf
 
 import android.app.Activity
 import android.graphics.Bitmap
+import android.graphics.PointF
 import android.os.Bundle
 import android.view.View
 import android.widget.Toast
@@ -11,14 +12,27 @@ import com.local.idpdf.databinding.ActivityCropBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /** Adjust the crop of one image, then produce the final cropped/cleaned picture. */
 class CropActivity : AppCompatActivity() {
 
-    companion object { const val EXTRA_SLOT = "slot" }
+    companion object {
+        const val EXTRA_SLOT = "slot"
+        /** Crop the one-time stamp template instead of a slot. */
+        const val EXTRA_TEMPLATE = "template"
+        /** With EXTRA_TEMPLATE: erase old coloured pen marks from the stamp photo. */
+        const val EXTRA_REMOVE_INK = "removeInk"
+    }
+
+    private enum class Kind { CARD, SIGN, TEMPLATE }
 
     private lateinit var b: ActivityCropBinding
-    private lateinit var slot: Slot
+    private lateinit var kind: Kind
+    private lateinit var srcFile: File
+    private lateinit var quadFile: File
+    private lateinit var resultFile: File
+    private var removeInk = false
     private var src: Bitmap? = null
     private var busy = false
     private var rotated = false
@@ -27,19 +41,35 @@ class CropActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         b = ActivityCropBinding.inflate(layoutInflater)
         setContentView(b.root)
-        slot = Slot.valueOf(intent.getStringExtra(EXTRA_SLOT) ?: Slot.FRONT.name)
-        title = slot.title
-        b.hint.text = if (slot.isCard)
-            "Drag the corners onto the edges of the card. Use the magnifier for a tight crop."
-        else
-            "Drag the frame around the stamp text and signature. The paper will be turned pure white."
 
-        val bmp = try { ImageTools.loadFile(Store.source(this, slot)) } catch (e: Exception) {
+        if (intent.getBooleanExtra(EXTRA_TEMPLATE, false)) {
+            kind = Kind.TEMPLATE
+            removeInk = intent.getBooleanExtra(EXTRA_REMOVE_INK, false)
+            srcFile = Store.templateSource(this)
+            quadFile = Store.templateQuad(this)
+            resultFile = Store.template(this)
+            title = "Stamp template"
+            b.hint.text = "Drag the frame around the printed stamp text only. The paper will be turned pure white" +
+                if (removeInk) " and old pen marks removed." else "."
+        } else {
+            val slot = Slot.valueOf(intent.getStringExtra(EXTRA_SLOT) ?: Slot.FRONT.name)
+            kind = if (slot.isCard) Kind.CARD else Kind.SIGN
+            srcFile = Store.source(this, slot)
+            quadFile = Store.quadFile(this, slot)
+            resultFile = Store.result(this, slot)
+            title = slot.title
+            b.hint.text = if (slot.isCard)
+                "Drag the corners onto the edges of the card. Use the magnifier for a tight crop."
+            else
+                "Drag the frame around the stamp text and signature. The paper will be turned pure white."
+        }
+
+        val bmp = try { ImageTools.loadFile(srcFile) } catch (e: Exception) {
             Toast.makeText(this, "Image not found – please pick it again", Toast.LENGTH_LONG).show()
             finish(); return
         }
         src = bmp
-        val q = Store.loadQuad(this, slot) ?: ImageTools.insetRect(bmp.width, bmp.height, 0.03f)
+        val q = Store.loadQuad(quadFile) ?: ImageTools.insetRect(bmp.width, bmp.height, 0.03f)
         b.cropView.setImage(bmp, q)
 
         b.btnRotL.setOnClickListener { rotate(270) }
@@ -74,7 +104,7 @@ class CropActivity : AppCompatActivity() {
         setBusy(true)
         lifecycleScope.launch {
             val q = withContext(Dispatchers.Default) {
-                if (slot.isCard) CardDetector.detect(s) else SignatureCleaner.suggestCrop(s)
+                if (kind == Kind.CARD) CardDetector.detect(s) else SignatureCleaner.suggestCrop(s)
             }
             b.cropView.setQuad(q)
             setBusy(false)
@@ -83,22 +113,23 @@ class CropActivity : AppCompatActivity() {
 
     private fun finishCrop() {
         val s = src ?: return
-        val quad = b.cropView.quad.map { android.graphics.PointF(it.x, it.y) }.toTypedArray()
+        val quad = b.cropView.quad.map { PointF(it.x, it.y) }.toTypedArray()
         setBusy(true)
         lifecycleScope.launch {
             try {
                 withContext(Dispatchers.Default) {
-                    var out = CardDetector.warp(s, quad)
-                    if (!slot.isCard) {
-                        val cleaned = SignatureCleaner.clean(out)
-                        if (cleaned != out) out.recycle()
-                        out = cleaned
+                    val warped = CardDetector.warp(s, quad)
+                    val out = when (kind) {
+                        Kind.CARD -> warped
+                        Kind.SIGN -> SignatureCleaner.clean(warped)
+                        Kind.TEMPLATE -> SignatureCleaner.makeTemplate(warped, removeInk)
                     }
-                    ImageTools.savePng(out, Store.result(this@CropActivity, slot))
+                    ImageTools.savePng(out, resultFile)
+                    if (out != warped) warped.recycle()
                     out.recycle()
                     // Keep the re-rotated source and the frame so the crop can be edited again.
-                    if (rotated) ImageTools.saveJpeg(s, Store.source(this@CropActivity, slot))
-                    Store.saveQuad(this@CropActivity, slot, quad)
+                    if (rotated) ImageTools.saveJpeg(s, srcFile)
+                    Store.saveQuad(quadFile, quad)
                 }
                 setResult(Activity.RESULT_OK)
                 finish()

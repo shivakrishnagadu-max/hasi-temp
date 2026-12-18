@@ -40,6 +40,33 @@ object Orientation {
         return s
     }
 
+    private val DOB = Regex("(dob|d0b|date of birth|year of birth|yob|birth)", RegexOption.IGNORE_CASE)
+    private val NAME = Regex("^[A-Za-z][A-Za-z .]{2,40}$")
+    private val NOT_NAME = Regex("(government|india|unique|authority|identification|male|female|aadhaar)", RegexOption.IGNORE_CASE)
+
+    /**
+     * Reads the holder's name (English line just above the DOB / Year of Birth line) from the
+     * upright, cropped front of the card. Used only for the file name and the signing prompt.
+     */
+    fun cardName(front: Bitmap): String? {
+        val small = ImageTools.scaleToMax(front, 1600)
+        val text = try { Tasks.await(recognizer.process(InputImage.fromBitmap(small, 0))) } catch (_: Exception) { return null }
+        val lines = text.textBlocks.flatMap { it.lines }
+            .filter { abs(it.angle) < 30f && it.boundingBox != null }
+            .sortedBy { it.boundingBox!!.top }
+        val dobIdx = lines.indexOfFirst { DOB.containsMatchIn(it.text) }
+        if (dobIdx <= 0) return null
+        for (i in dobIdx - 1 downTo maxOf(0, dobIdx - 3)) {
+            val t = lines[i].text.trim()
+            if (NAME.matches(t) && !NOT_NAME.containsMatchIn(t) && t.count { it.isLetter() } >= 3) {
+                return t.split(Regex("\\s+")).joinToString(" ") { w ->
+                    w.lowercase().replaceFirstChar { it.uppercase() }
+                }
+            }
+        }
+        return null
+    }
+
     /**
      * Returns the clockwise rotation (one of [candidates]) that makes [src] upright.
      * Falls back to the first candidate if no text is found.

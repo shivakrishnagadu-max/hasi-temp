@@ -97,6 +97,91 @@ object SignatureCleaner {
         return arrayOf(PointF(l, t), PointF(r, t), PointF(r, b), PointF(l, b))
     }
 
+    /**
+     * Blank stamp template from a photo of the stamp: pure white paper, optionally with old coloured
+     * pen marks (signature/date) removed, trimmed, and with empty space added above the text for the
+     * customer's signature.
+     */
+    fun makeTemplate(src: Bitmap, removeInk: Boolean): Bitmap {
+        var b = clean(src)
+        if (removeInk) {
+            val r = removePenInk(b)
+            if (r != b) b.recycle()
+            b = trimWhite(r)
+        }
+        val padTop = (b.height * 0.75f).roundToInt()
+        val padSide = (b.width * 0.04f).roundToInt()
+        val padBottom = (b.height * 0.10f).roundToInt()
+        val out = Bitmap.createBitmap(b.width + 2 * padSide, b.height + padTop + padBottom, Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(out).apply {
+            drawColor(Color.WHITE)
+            drawBitmap(b, padSide.toFloat(), padTop.toFloat(), null)
+        }
+        b.recycle()
+        return out
+    }
+
+    /**
+     * Removes blue/red pen strokes while keeping neutral (grey/black) printed text.
+     * Whole connected strokes that are mostly coloured are erased; coloured pixels touching the
+     * print are erased individually; light halo pixels around erased ink are whitened.
+     */
+    fun removePenInk(src: Bitmap): Bitmap {
+        val w = src.width; val h = src.height; val n = w * h
+        val px = IntArray(n); src.getPixels(px, 0, w, 0, 0, w, h)
+        val colour = IntArray(n); val mn = IntArray(n)
+        val dark = ByteArray(n)
+        for (i in 0 until n) {
+            val c = px[i]
+            val r = Color.red(c); val g = Color.green(c); val bl = Color.blue(c)
+            colour[i] = max(bl - (r + g) / 2, r - (g + bl) / 2)
+            mn[i] = minOf(r, minOf(g, bl))
+            if (mn[i] < 225) dark[i] = 1
+        }
+        val darkM = Mat(h, w, CvType.CV_8U); darkM.put(0, 0, dark)
+        val labM = Mat(); val stats = Mat(); val cents = Mat()
+        val count = Imgproc.connectedComponentsWithStats(darkM, labM, stats, cents, 8, CvType.CV_32S)
+        val lab = IntArray(n); labM.get(0, 0, lab)
+        val coloured = IntArray(count); val area = IntArray(count)
+        for (i in 0 until n) { area[lab[i]]++; if (colour[i] > 6) coloured[lab[i]]++ }
+        val inkComp = BooleanArray(count) { it != 0 && coloured[it] > 0.35 * area[it] }
+        listOf(darkM, labM, stats, cents).forEach { it.release() }
+
+        val rm = ByteArray(n)
+        for (i in 0 until n) {
+            val neutralDark = colour[i] <= 3 && mn[i] <= 150
+            if ((inkComp[lab[i]] && !neutralDark) || (dark[i].toInt() == 1 && colour[i] > 9)) rm[i] = 1
+        }
+        val rmM = Mat(h, w, CvType.CV_8U); rmM.put(0, 0, rm)
+        val near = Mat()
+        Imgproc.dilate(rmM, near, Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(5.0, 5.0)))
+        val nearA = ByteArray(n); near.get(0, 0, nearA)
+        rmM.release(); near.release()
+        for (i in 0 until n) {
+            if (rm[i].toInt() == 1 || (nearA[i].toInt() != 0 && mn[i] > 160)) px[i] = Color.WHITE
+        }
+        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    /** Crop away white margins (pixels whose darkest channel is >= 215), keeping a small border. */
+    fun trimWhite(src: Bitmap, padFrac: Float = 0.03f): Bitmap {
+        val w = src.width; val h = src.height
+        val px = IntArray(w * h); src.getPixels(px, 0, w, 0, 0, w, h)
+        var x0 = w; var y0 = h; var x1 = -1; var y1 = -1
+        for (y in 0 until h) for (x in 0 until w) {
+            val c = px[y * w + x]
+            if (minOf(Color.red(c), minOf(Color.green(c), Color.blue(c))) < 215) {
+                if (x < x0) x0 = x; if (x > x1) x1 = x
+                if (y < y0) y0 = y; if (y > y1) y1 = y
+            }
+        }
+        if (x1 < 0) return src
+        val pad = (padFrac * max(x1 - x0, y1 - y0)).roundToInt().coerceAtLeast(6)
+        val l = (x0 - pad).coerceAtLeast(0); val t = (y0 - pad).coerceAtLeast(0)
+        val r = (x1 + 1 + pad).coerceAtMost(w); val b = (y1 + 1 + pad).coerceAtMost(h)
+        return Bitmap.createBitmap(src, l, t, r - l, b - t)
+    }
+
     /** Clean background to pure white and trim to the content. */
     fun clean(srcIn: Bitmap): Bitmap {
         val src = ImageTools.scaleToMax(srcIn, 2000)

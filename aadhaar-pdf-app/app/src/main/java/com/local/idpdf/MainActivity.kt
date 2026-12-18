@@ -39,17 +39,35 @@ class MainActivity : AppCompatActivity() {
     private val slotViews = HashMap<Slot, ItemSlotBinding>()
     private var pickingFor: Slot = Slot.FRONT
     private var lastPdf: File? = null
+    /** True while picking/taking the photo for the one-time stamp template. */
+    private var pickingTemplate = false
+    private var templateRemoveInk = false
+    private var autoFileName = ""
 
     private val pickImage = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) processPicked(pickingFor, uri)
+        if (uri != null) { if (pickingTemplate) processTemplate(uri) else processPicked(pickingFor, uri) }
     }
 
     private val cameraFile by lazy { File(File(cacheDir, "work").apply { mkdirs() }, "camera.jpg") }
     private val takePhoto = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        if (ok && cameraFile.length() > 0) processPicked(pickingFor, Uri.fromFile(cameraFile))
+        if (ok && cameraFile.length() > 0) {
+            val uri = Uri.fromFile(cameraFile)
+            if (pickingTemplate) processTemplate(uri) else processPicked(pickingFor, uri)
+        }
     }
 
     private val cropLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        refreshSlots()
+        invalidateOutput()
+        updateCardName()
+    }
+
+    private val templateCropLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        refreshSlots()
+        if (r.resultCode == RESULT_OK && Store.template(this).exists()) openSignPad()
+    }
+
+    private val signLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         refreshSlots()
         invalidateOutput()
     }
@@ -66,27 +84,34 @@ class MainActivity : AppCompatActivity() {
         if (!OpenCVLoader.initLocal()) toast("Image engine failed to load")
 
         pickingFor = savedInstanceState?.getString("picking")?.let { Slot.valueOf(it) } ?: Slot.FRONT
+        pickingTemplate = savedInstanceState?.getBoolean("pickingTemplate") ?: false
+        templateRemoveInk = savedInstanceState?.getBoolean("templateRemoveInk") ?: false
 
         for (slot in Slot.values()) {
             val v = ItemSlotBinding.inflate(layoutInflater, b.slots, true)
             v.title.text = slot.title
             v.btnCamera.visibility = if (slot == Slot.SIGN) View.VISIBLE else View.GONE
+            v.signRow.visibility = if (slot == Slot.SIGN) View.VISIBLE else View.GONE
+            v.btnSignPad.setOnClickListener { if (Store.template(this).exists()) openSignPad() else setUpTemplate() }
+            v.btnTemplate.setOnClickListener { setUpTemplate() }
             v.btnGallery.setOnClickListener {
                 pickingFor = slot
+                pickingTemplate = false
                 pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }
             v.btnCamera.setOnClickListener {
                 pickingFor = slot
-                cameraFile.delete()
-                val uri = FileProvider.getUriForFile(this, "$packageName.files", cameraFile)
-                try { takePhoto.launch(uri) } catch (_: ActivityNotFoundException) { toast("No camera app found") }
+                pickingTemplate = false
+                launchCamera()
             }
             v.btnEdit.setOnClickListener { openCrop(slot) }
             v.thumb.setOnClickListener { if (Store.source(this, slot).exists()) openCrop(slot) }
             slotViews[slot] = v
         }
 
-        b.fileName.setText("Aadhaar_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date()))
+        autoFileName = Store.cardName(this)?.let { nameToFile(it) }
+            ?: ("Aadhaar_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date()))
+        b.fileName.setText(autoFileName)
         b.btnMake.setOnClickListener { makePdf() }
         b.btnSave.setOnClickListener { saveClicked() }
         b.btnShare.setOnClickListener { share() }
@@ -107,6 +132,92 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("picking", pickingFor.name)
+        outState.putBoolean("pickingTemplate", pickingTemplate)
+        outState.putBoolean("templateRemoveInk", templateRemoveInk)
+    }
+
+    private fun launchCamera() {
+        cameraFile.delete()
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", cameraFile)
+        try { takePhoto.launch(uri) } catch (_: ActivityNotFoundException) { toast("No camera app found") }
+    }
+
+    // ------------------------------------------------------------------ stamp template + signing
+
+    private fun openSignPad() {
+        signLauncher.launch(Intent(this, SignActivity::class.java))
+    }
+
+    /** One-time setup: photo of the printed stamp -> clean white template. */
+    private fun setUpTemplate() {
+        val choices = arrayOf("The photo already has an old signature/date in pen – remove it")
+        val checked = booleanArrayOf(false)
+        AlertDialog.Builder(this)
+            .setTitle("Stamp template (one time)")
+            .setMultiChoiceItems(choices, checked) { _, _, isChecked -> checked[0] = isChecked }
+            .setMessage(null)
+            .setPositiveButton("Gallery") { _, _ ->
+                templateRemoveInk = checked[0]; pickingTemplate = true
+                pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+            .setNeutralButton("Camera") { _, _ ->
+                templateRemoveInk = checked[0]; pickingTemplate = true
+                launchCamera()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+        toast("Best result: stamp a blank paper and photograph it. Pen removal works for blue/red ink over a black stamp.")
+    }
+
+    private fun processTemplate(uri: Uri) {
+        pickingTemplate = false
+        busy("Preparing the stamp…")
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.Default) {
+                    val ctx = this@MainActivity
+                    val raw = ImageTools.load(ctx, uri, 2600)
+                    val rot = Orientation.bestRotation(raw, listOf(0, 90, 270, 180))
+                    val upright = ImageTools.rotate(raw, rot)
+                    ImageTools.saveJpeg(upright, Store.templateSource(ctx))
+                    Store.saveQuad(Store.templateQuad(ctx), SignatureCleaner.suggestCrop(upright))
+                }
+                busy(null)
+                templateCropLauncher.launch(
+                    Intent(this@MainActivity, CropActivity::class.java)
+                        .putExtra(CropActivity.EXTRA_TEMPLATE, true)
+                        .putExtra(CropActivity.EXTRA_REMOVE_INK, templateRemoveInk)
+                )
+            } catch (e: Throwable) {
+                busy(null)
+                toast("Could not read that picture: ${e.message}")
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ name from the card
+
+    private fun nameToFile(name: String) =
+        name.trim().replace(Regex("\\s+"), "_") + "_" + SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+
+    /** Reads the holder's name from the cropped front card (on-device) to suggest the file name. */
+    private fun updateCardName() {
+        val front = Store.result(this, Slot.FRONT)
+        val nameF = Store.nameFile(this)
+        if (!front.exists() || (nameF.exists() && nameF.lastModified() >= front.lastModified())) return
+        lifecycleScope.launch {
+            val name = withContext(Dispatchers.Default) {
+                try { Orientation.cardName(ImageTools.loadFile(front)) } catch (_: Throwable) { null }
+            }
+            nameF.writeText(name ?: "")
+            if (name != null) {
+                val current = b.fileName.text?.toString().orEmpty()
+                if (current == autoFileName || current.startsWith("Aadhaar_")) {
+                    autoFileName = nameToFile(name)
+                    b.fileName.setText(autoFileName)
+                }
+            }
+        }
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
@@ -128,6 +239,9 @@ class MainActivity : AppCompatActivity() {
                 v.thumb.setImageDrawable(null)
                 v.empty.visibility = View.VISIBLE
                 v.btnEdit.isEnabled = false
+            }
+            if (slot == Slot.SIGN) {
+                v.btnTemplate.text = if (Store.template(this).exists()) "Change stamp template" else "Set up stamp template"
             }
         }
     }

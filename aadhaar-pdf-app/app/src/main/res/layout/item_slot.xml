@@ -76,5 +76,28 @@
                 android:layout_weight="1"
                 android:text="Adjust" />
         </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/signRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnSignPad"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:backgroundTint="@color/accent"
+                android:text="✍  Customer signs on phone" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnTemplate"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Set up stamp template" />
+        </LinearLayout>
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>
