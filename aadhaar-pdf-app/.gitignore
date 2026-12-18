@@ -2,6 +2,7 @@
 build/
 app/build/
 local.properties
-dist/
+dist/*
+!dist/IdCardPdf.apk
 .idea/
 .kotlin/
