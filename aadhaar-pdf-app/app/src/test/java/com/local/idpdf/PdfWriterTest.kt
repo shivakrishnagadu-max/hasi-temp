@@ -40,6 +40,20 @@ class PdfWriterTest {
     }
 
     @Test
+    fun fullAadhaarLayoutFitsWithSignature() {
+        // Tall e-Aadhaar page and wide "both sides" strip: both fit above the signature on A4.
+        for (aspect in listOf(0.7, 3.2)) {
+            val r = PageLayout.compute(100.0, null, true, true, 3.0, fullAspect = aspect)
+            assertTrue(r.front == null && r.back == null)
+            val f = r.full!!; val s = r.sign!!
+            assertEquals(PdfWriter.A4_W, f.x * 2 + f.w, 0.01)
+            assertEquals(aspect, f.w / f.h, 1e-6)
+            assertTrue(s.y >= f.y + f.h)
+            assertTrue(s.y + s.h <= PdfWriter.A4_H - 15 * PageLayout.MM + 0.01)
+        }
+    }
+
+    @Test
     fun writesValidXref() {
         val fake = PdfWriter.JpegImage(ByteArray(100) { 1 }, 20, 10)
         val p = PdfWriter.Placement(fake, 10.0, 10.0, 100.0, 60.0)

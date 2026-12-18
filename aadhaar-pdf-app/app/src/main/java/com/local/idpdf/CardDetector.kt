@@ -33,7 +33,12 @@ object CardDetector {
     private const val WORK = 640.0
     private const val CARD_ASPECT = 1.585
 
-    fun detect(src: Bitmap): Array<PointF> {
+    /**
+     * @param card true for an ID card (prefers the 1.585 card shape); false for a document of any
+     *   shape (e-Aadhaar letter, both sides on one page) - then only a large outline is accepted and
+     *   otherwise the whole picture is kept, so nothing is cut off a flat screenshot.
+     */
+    fun detect(src: Bitmap, card: Boolean = true): Array<PointF> {
         val s = WORK / max(src.width, src.height)
         val sw = (src.width * s).roundToInt().coerceAtLeast(8)
         val sh = (src.height * s).roundToInt().coerceAtLeast(8)
@@ -41,10 +46,13 @@ object CardDetector {
         val rgba = Mat()
         Utils.bitmapToMat(small, rgba)
         if (small != src) small.recycle()
-        val q = try { houghQuad(rgba) } catch (_: Throwable) { null }
+        val minFrac = if (card) 0.12 else 0.45
+        val q = try { houghQuad(rgba, card) } catch (_: Throwable) { null }
+            ?.takeIf { polyArea(it) >= minFrac * sw * sh }
             ?: try { grabCutQuad(rgba) } catch (_: Throwable) { null }
+                ?.takeIf { polyArea(it) >= minFrac * sw * sh }
         rgba.release()
-        val pts = q ?: return ImageTools.insetRect(src.width, src.height, 0.03f)
+        val pts = q ?: return ImageTools.insetRect(src.width, src.height, if (card) 0.03f else 0f)
         val inv = 1.0 / s
         return ImageTools.order(Array(4) {
             PointF(
@@ -86,7 +94,7 @@ object CardDetector {
         return hit.toDouble() / n
     }
 
-    private fun houghQuad(rgba: Mat): Array<Point>? {
+    private fun houghQuad(rgba: Mat, card: Boolean = true): Array<Point>? {
         val w = rgba.cols(); val h = rgba.rows()
         val gray = Mat()
         Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
@@ -151,7 +159,7 @@ object CardDetector {
                 val qh = (dist(p0, p3) + dist(p1, p2)) / 2
                 val ar = max(qw, qh) / max(1.0, minOf(qw, qh))
                 val dev = abs(ar - CARD_ASPECT)
-                val af = if (dev < 0.2) 1.0 else if (dev < 0.4) 0.6 else 0.2
+                val af = if (!card) 1.0 else if (dev < 0.2) 1.0 else if (dev < 0.4) 0.6 else 0.2
                 val score = area * minOf(minOf(s0, s1), minOf(s2, s3)) * af
                 if (score > bestScore) { bestScore = score; best = q }
             }

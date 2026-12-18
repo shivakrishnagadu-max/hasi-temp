@@ -25,7 +25,7 @@ class CropActivity : AppCompatActivity() {
         const val EXTRA_REMOVE_INK = "removeInk"
     }
 
-    private enum class Kind { CARD, SIGN, TEMPLATE }
+    private enum class Kind { CARD, DOC, SIGN, TEMPLATE }
 
     private lateinit var b: ActivityCropBinding
     private lateinit var kind: Kind
@@ -53,15 +53,20 @@ class CropActivity : AppCompatActivity() {
                 if (removeInk) " and old pen marks removed." else "."
         } else {
             val slot = Slot.valueOf(intent.getStringExtra(EXTRA_SLOT) ?: Slot.FRONT.name)
-            kind = if (slot.isCard) Kind.CARD else Kind.SIGN
+            kind = when (slot.kind) {
+                Slot.Kind.CARD -> Kind.CARD
+                Slot.Kind.DOC -> Kind.DOC
+                Slot.Kind.SIGN -> Kind.SIGN
+            }
             srcFile = Store.source(this, slot)
             quadFile = Store.quadFile(this, slot)
             resultFile = Store.result(this, slot)
-            title = slot.title
-            b.hint.text = if (slot.isCard)
-                "Drag the corners onto the edges of the card. Use the magnifier for a tight crop."
-            else
-                "Drag the frame around the stamp text and signature. The paper will be turned pure white."
+            title = if (kind == Kind.DOC) "Full Aadhaar" else slot.title
+            b.hint.text = when (kind) {
+                Kind.CARD -> "Drag the corners onto the edges of the card. Use the magnifier for a tight crop."
+                Kind.DOC -> "Drag the corners onto the edges of the Aadhaar (both sides). Use the magnifier for a tight crop."
+                else -> "Drag the frame around the stamp text and signature. The paper will be turned pure white."
+            }
         }
 
         val bmp = try { ImageTools.loadFile(srcFile) } catch (e: Exception) {
@@ -104,7 +109,11 @@ class CropActivity : AppCompatActivity() {
         setBusy(true)
         lifecycleScope.launch {
             val q = withContext(Dispatchers.Default) {
-                if (kind == Kind.CARD) CardDetector.detect(s) else SignatureCleaner.suggestCrop(s)
+                when (kind) {
+                    Kind.CARD -> CardDetector.detect(s)
+                    Kind.DOC -> CardDetector.detect(s, card = false)
+                    else -> SignatureCleaner.suggestCrop(s)
+                }
             }
             b.cropView.setQuad(q)
             setBusy(false)
@@ -120,7 +129,7 @@ class CropActivity : AppCompatActivity() {
                 withContext(Dispatchers.Default) {
                     val warped = CardDetector.warp(s, quad)
                     val out = when (kind) {
-                        Kind.CARD -> warped
+                        Kind.CARD, Kind.DOC -> warped
                         Kind.SIGN -> SignatureCleaner.clean(warped)
                         Kind.TEMPLATE -> SignatureCleaner.makeTemplate(warped, removeInk)
                     }

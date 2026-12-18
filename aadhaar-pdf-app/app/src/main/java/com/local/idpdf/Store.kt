@@ -4,11 +4,19 @@ import android.content.Context
 import android.graphics.PointF
 import java.io.File
 
-/** The three images the PDF is made of. */
-enum class Slot(val title: String, val isCard: Boolean) {
-    FRONT("Aadhaar card – front", true),
-    BACK("Aadhaar card – back", true),
-    SIGN("Stamp & signature", false),
+/**
+ * The images the PDF is made of: front + back of the card, OR one full Aadhaar picture
+ * (e-Aadhaar letter / both sides in one photo), plus the signed stamp.
+ */
+enum class Slot(val title: String, val kind: Kind) {
+    FRONT("Aadhaar card – front", Kind.CARD),
+    BACK("Aadhaar card – back", Kind.CARD),
+    FULL("Full Aadhaar – one picture (instead of front & back)", Kind.DOC),
+    SIGN("Stamp & signature", Kind.SIGN);
+
+    enum class Kind { CARD, DOC, SIGN }
+
+    val isCard get() = kind == Kind.CARD
 }
 
 /**

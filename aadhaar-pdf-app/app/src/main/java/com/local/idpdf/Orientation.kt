@@ -63,9 +63,14 @@ object Orientation {
     private val BACK_WORDS = listOf("address", "unique identification", "authority of india", "uidai", "help@", "s/o", "d/o", "w/o", "c/o", "1947")
     private val STAMP_WORDS = listOf("accept", "terms", "conditions", "subscriber", "agreement", "form dt", "i/we")
 
+    // Words that only one side of the card carries - both together mean the whole Aadhaar is in one picture.
+    private val STRONG_FRONT = Regex("\\b(dob|d0b|date of birth|year of birth|yob|male|female)\\b")
+    private val STRONG_BACK = Regex("(address|unique identification|uidai|help@|\\b1947\\b)")
+
     /** Which picture is this, judging by its text? null when it is not clear. */
     fun classify(text: String): Slot? {
         val t = text.lowercase()
+        if (STRONG_FRONT.containsMatchIn(t) && STRONG_BACK.containsMatchIn(t)) return Slot.FULL
         val f = FRONT_WORDS.count { t.contains(it) }
         val b = BACK_WORDS.count { t.contains(it) }
         val s = STAMP_WORDS.count { t.contains(it) }

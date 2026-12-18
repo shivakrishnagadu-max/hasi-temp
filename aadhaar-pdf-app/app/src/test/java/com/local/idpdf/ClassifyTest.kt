@@ -31,6 +31,18 @@ class ClassifyTest {
         assertEquals(Slot.SIGN, Orientation.classify(t))
     }
 
+    /** e-Aadhaar letter / both sides in one picture -> one full picture. */
+    @Test
+    fun fullAadhaar() {
+        val eAadhaar = "Enrolment No.: 1234/56789/01234\nTo\nGurala Govinda Rao\nS/O Chinnaappanna\n" +
+            "Your Aadhaar No. :\n4059 0817 1682\nGovernment of India\nGurala Govinda Rao\nYear of Birth : 1986\nMale\n" +
+            "Unique Identification Authority of India\nAddress: S/O Chinnaappanna, Veeraghattam\nhelp@uidai.gov.in"
+        assertEquals(Slot.FULL, Orientation.classify(eAadhaar))
+        val bothSides = "GOVERNMENT OF INDIA\nBaireddi Bharathi\nDOB: 20/08/1993\nFEMALE\n8570 5391 3317\n" +
+            "Unique Identification Authority of India\nAddress:\nD/O Ramarao, Palakonda\n1947"
+        assertEquals(Slot.FULL, Orientation.classify(bothSides))
+    }
+
     @Test
     fun unknown() {
         assertNull(Orientation.classify(""))
