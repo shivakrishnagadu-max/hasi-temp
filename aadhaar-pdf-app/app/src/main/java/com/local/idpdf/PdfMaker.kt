@@ -20,12 +20,10 @@ object PdfMaker {
 
     fun make(ctx: Context, cardWidthMm: Double, fileName: String): Output {
         fun load(s: Slot) = Store.result(ctx, s).takeIf { it.exists() }?.let { ImageTools.loadFile(it) }
-        // A single full-Aadhaar picture replaces the separate front and back.
-        val full = load(Slot.FULL)
-        val front = if (full == null) load(Slot.FRONT) else null
-        val back = if (full == null) load(Slot.BACK) else null
+        val front = load(Slot.FRONT)
+        val back = load(Slot.BACK)
         val sign = load(Slot.SIGN)
-        require(full != null || front != null || back != null || sign != null) { "Add at least one picture first" }
+        require(front != null || back != null || sign != null) { "Add at least one picture first" }
 
         val cardAspect = (front ?: back)?.let { it.width.toDouble() / it.height }
         val layout = PageLayout.compute(
@@ -34,7 +32,6 @@ object PdfMaker {
             hasFront = front != null,
             hasBack = back != null,
             signAspect = sign?.let { it.width.toDouble() / it.height },
-            fullAspect = full?.let { it.width.toDouble() / it.height },
         )
 
         val placements = ArrayList<PdfWriter.Placement>()
@@ -50,7 +47,6 @@ object PdfMaker {
             placements += PdfWriter.Placement(PdfWriter.JpegImage(bos.toByteArray(), img.width, img.height), box.x, box.y, box.w, box.h)
             previewItems += img to box
         }
-        add(full, layout.full)
         add(front, layout.front)
         add(back, layout.back)
         add(sign, layout.sign)

@@ -11,8 +11,8 @@ android {
         applicationId = "com.local.idpdf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 6
+        versionName = "1.5"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 

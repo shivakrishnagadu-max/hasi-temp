@@ -97,7 +97,6 @@ class MainActivity : AppCompatActivity() {
         for (slot in Slot.values()) {
             val v = ItemSlotBinding.inflate(layoutInflater, b.slots, true)
             v.title.text = slot.title
-            if (slot == Slot.FULL) v.empty.text = "Optional: e-Aadhaar / both sides in one picture"
             v.btnCamera.visibility = if (slot == Slot.SIGN) View.VISIBLE else View.GONE
             v.signRow.visibility = if (slot == Slot.SIGN) View.VISIBLE else View.GONE
             v.btnSignPad.setOnClickListener { if (Store.template(this).exists()) openSignPad() else setUpTemplate() }
@@ -160,10 +159,10 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Pictures shared from WhatsApp / Gallery / Files (the stamp is fixed, so normally just the card):
-     *  - each picture is read on-device and sorted into front / back / full Aadhaar (both sides in
-     *    one picture); the app asks with a preview only when it can't tell
-     *  - if one picture is a full Aadhaar, only that one is used
-     *  - a share with a front or full Aadhaar starts a new customer: the previous customer's
+     *  - each picture is read on-device and sorted into front / back; the app asks with a preview
+     *    only when it can't tell
+     *  - a picture showing both sides (e-Aadhaar etc.) goes in as the front and is used on its own
+     *  - a share with a front starts a new customer: the previous customer's
      *    pictures and signature are cleared first
      *  - then the signing pad opens (once the stamp template is set up)
      */
@@ -174,7 +173,7 @@ class MainActivity : AppCompatActivity() {
         if (uris.size > 3) toast("Only the first 3 pictures are used")
         lifecycleScope.launch {
             // 1) Read every picture (small copy) and guess what it is.
-            class Item(val uri: Uri, val rot: Int, var slot: Slot?, val preview: android.graphics.Bitmap)
+            class Item(val uri: Uri, val rot: Int, var slot: Slot?, val bothSides: Boolean, val preview: android.graphics.Bitmap)
             val items = ArrayList<Item>()
             uris.take(3).forEachIndexed { k, u ->
                 busy("Reading picture ${k + 1} of ${minOf(3, uris.size)}…")
@@ -183,7 +182,7 @@ class MainActivity : AppCompatActivity() {
                         val small = ImageTools.load(this@MainActivity, u, 1600)
                         val (rot, text) = Orientation.analyze(small)
                         val pv = ImageTools.rotate(ImageTools.scaleToMax(small, 900), rot)
-                        Item(u, rot, Orientation.classify(text), pv)
+                        Item(u, rot, Orientation.classify(text), Orientation.isBothSides(text), pv)
                     }
                 } catch (e: Throwable) {
                     toast("Could not read a shared picture: ${e.message}")
@@ -192,11 +191,11 @@ class MainActivity : AppCompatActivity() {
             busy(null)
             if (items.isEmpty()) return@launch
 
-            // 2) A full Aadhaar (both sides in one picture) is used on its own.
-            val fullItem = items.firstOrNull { it.slot == Slot.FULL }
-            val chosen: List<Item> = if (fullItem != null) {
-                if (items.size > 1) toast("Using the full Aadhaar picture only")
-                listOf(fullItem)
+            // 2) A picture with both sides is used on its own, as the front.
+            val wholeItem = items.firstOrNull { it.bothSides }
+            val chosen: List<Item> = if (wholeItem != null) {
+                if (items.size > 1) toast("This picture has both sides – using it on its own")
+                listOf(wholeItem)
             } else {
                 val taken = ArrayList<Slot>()
                 for (it in items) {
@@ -209,12 +208,13 @@ class MainActivity : AppCompatActivity() {
             val slots = chosen.map { it.slot!! }
 
             // 3) New customer? Clear the previous customer's pictures and signature.
-            if (Slot.FRONT in slots || Slot.FULL in slots) {
+            if (Slot.FRONT in slots) {
                 Slot.values().forEach { Store.clear(this@MainActivity, it) }
                 autoFileName = "Aadhaar_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
                 b.fileName.setText(autoFileName)
-            } else {
-                slots.forEach { clearConflicting(it) }
+            } else if (Slot.BACK in slots && Store.bothSidesFlag(this@MainActivity).exists()) {
+                // A separate back replaces a both-sides front.
+                Store.clear(this@MainActivity, Slot.FRONT)
             }
 
             // 4) Crop / straighten each chosen picture at full resolution.
@@ -223,13 +223,13 @@ class MainActivity : AppCompatActivity() {
                 val slot = it.slot!!
                 busy(when (slot.kind) {
                     Slot.Kind.CARD -> "Cropping ${slot.title.lowercase()}…"
-                    Slot.Kind.DOC -> "Cropping the Aadhaar…"
                     Slot.Kind.SIGN -> "Cleaning the stamp…"
                 })
                 try {
                     withContext(Dispatchers.Default) {
                         val raw = ImageTools.load(this@MainActivity, it.uri, 3200)
                         prepareSlot(slot, raw, it.rot)
+                        if (slot == Slot.FRONT && it.bothSides) Store.bothSidesFlag(this@MainActivity).createNewFile()
                     }
                     added += slot
                 } catch (e: Throwable) {
@@ -243,8 +243,8 @@ class MainActivity : AppCompatActivity() {
             if (added.isEmpty()) return@launch
 
             // 5) Quick crop check for a single picture, then the customer's signature.
-            val cardsReady = Slot.FULL in added ||
-                (Store.result(this@MainActivity, Slot.FRONT).exists() && Store.result(this@MainActivity, Slot.BACK).exists())
+            val cardsReady = Store.result(this@MainActivity, Slot.FRONT).exists() &&
+                (Store.result(this@MainActivity, Slot.BACK).exists() || Store.bothSidesFlag(this@MainActivity).exists())
             if (added.size == 1) {
                 signAfterCrop = cardsReady
                 openCrop(added[0])
@@ -257,16 +257,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun shortTitle(s: Slot) = when (s) {
-        Slot.FRONT -> "front"; Slot.BACK -> "back"; Slot.FULL -> "full Aadhaar"; Slot.SIGN -> "stamp"
-    }
-
-    /** Front/back and the full-Aadhaar picture are alternatives: adding one removes the other. */
-    private fun clearConflicting(added: Slot) {
-        when (added) {
-            Slot.FULL -> { Store.clear(this, Slot.FRONT); Store.clear(this, Slot.BACK) }
-            Slot.FRONT, Slot.BACK -> Store.clear(this, Slot.FULL)
-            Slot.SIGN -> {}
-        }
+        Slot.FRONT -> "front"; Slot.BACK -> "back"; Slot.SIGN -> "stamp"
     }
 
     /** Open the signing pad if the stamp is set up and this customer hasn't signed yet. */
@@ -381,7 +372,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Reads the holder's name from the cropped front card (on-device) to suggest the file name. */
     private fun updateCardName() {
-        val front = Store.result(this, Slot.FRONT).takeIf { it.exists() } ?: Store.result(this, Slot.FULL)
+        val front = Store.result(this, Slot.FRONT)
         val nameF = Store.nameFile(this)
         if (!front.exists() || (nameF.exists() && nameF.lastModified() >= front.lastModified())) return
         lifecycleScope.launch {
@@ -447,11 +438,7 @@ class MainActivity : AppCompatActivity() {
         val ctx = this
         val upright: android.graphics.Bitmap
         val quad: Array<PointF>
-        if (slot.kind == Slot.Kind.DOC) {
-            val rot = knownRot ?: Orientation.bestRotation(raw, listOf(0, 90, 270, 180))
-            upright = ImageTools.rotate(raw, rot)
-            quad = CardDetector.detect(upright, card = false)
-        } else if (slot.isCard) {
+        if (slot.isCard) {
             val q0 = CardDetector.detect(raw)
             val warped = CardDetector.warp(raw, q0)
             val base = if (warped.height > warped.width) 90 else 0
@@ -480,7 +467,7 @@ class MainActivity : AppCompatActivity() {
                     val raw = ImageTools.load(this@MainActivity, uri, if (slot.kind == Slot.Kind.SIGN) 2600 else 3200)
                     prepareSlot(slot, raw)
                 }
-                clearConflicting(slot)
+                if (slot == Slot.FRONT) Store.bothSidesFlag(this@MainActivity).delete()
                 busy(null)
                 refreshSlots()
                 invalidateOutput()
@@ -502,10 +489,8 @@ class MainActivity : AppCompatActivity() {
         val has = { s: Slot -> Store.result(this, s).exists() }
         if (Slot.values().none(has)) { toast("Add the pictures first"); return }
         val missing = buildList {
-            if (!has(Slot.FULL)) {
-                if (!has(Slot.FRONT)) add(Slot.FRONT)
-                if (!has(Slot.BACK)) add(Slot.BACK)
-            }
+            if (!has(Slot.FRONT)) add(Slot.FRONT)
+            if (!has(Slot.BACK) && !Store.bothSidesFlag(this@MainActivity).exists()) add(Slot.BACK)
             if (!has(Slot.SIGN)) add(Slot.SIGN)
         }
         val go = {

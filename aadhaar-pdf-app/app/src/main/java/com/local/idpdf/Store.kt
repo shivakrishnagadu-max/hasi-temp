@@ -4,17 +4,13 @@ import android.content.Context
 import android.graphics.PointF
 import java.io.File
 
-/**
- * The images the PDF is made of: front + back of the card, OR one full Aadhaar picture
- * (e-Aadhaar letter / both sides in one photo), plus the signed stamp.
- */
+/** The images the PDF is made of: front + back of the card and the signed stamp. */
 enum class Slot(val title: String, val kind: Kind) {
     FRONT("Aadhaar card – front", Kind.CARD),
     BACK("Aadhaar card – back", Kind.CARD),
-    FULL("Full Aadhaar – one picture (instead of front & back)", Kind.DOC),
     SIGN("Stamp & signature", Kind.SIGN);
 
-    enum class Kind { CARD, DOC, SIGN }
+    enum class Kind { CARD, SIGN }
 
     val isCard get() = kind == Kind.CARD
 }
@@ -40,6 +36,9 @@ object Store {
 
     /** Name read from the front of the card (used for the file name and the signing screen). */
     fun nameFile(ctx: Context) = File(dir(ctx), "card_name.txt")
+    /** Marker: the front picture shows both sides (e-Aadhaar etc.), so no separate back is needed. */
+    fun bothSidesFlag(ctx: Context) = File(dir(ctx), "front_both_sides")
+
     fun cardName(ctx: Context): String? =
         nameFile(ctx).takeIf { it.exists() }?.readText()?.trim()?.ifEmpty { null }
 
@@ -60,7 +59,7 @@ object Store {
 
     fun clear(ctx: Context, s: Slot) {
         source(ctx, s).delete(); result(ctx, s).delete(); quadFile(ctx, s).delete()
-        if (s == Slot.FRONT) nameFile(ctx).delete()
+        if (s == Slot.FRONT) { nameFile(ctx).delete(); bothSidesFlag(ctx).delete() }
     }
 
     fun outDir(ctx: Context) = File(ctx.cacheDir, "out").apply { mkdirs() }

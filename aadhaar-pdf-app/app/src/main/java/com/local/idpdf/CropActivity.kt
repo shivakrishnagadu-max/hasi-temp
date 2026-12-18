@@ -25,7 +25,7 @@ class CropActivity : AppCompatActivity() {
         const val EXTRA_REMOVE_INK = "removeInk"
     }
 
-    private enum class Kind { CARD, DOC, SIGN, TEMPLATE }
+    private enum class Kind { CARD, SIGN, TEMPLATE }
 
     private lateinit var b: ActivityCropBinding
     private lateinit var kind: Kind
@@ -55,16 +55,14 @@ class CropActivity : AppCompatActivity() {
             val slot = Slot.valueOf(intent.getStringExtra(EXTRA_SLOT) ?: Slot.FRONT.name)
             kind = when (slot.kind) {
                 Slot.Kind.CARD -> Kind.CARD
-                Slot.Kind.DOC -> Kind.DOC
                 Slot.Kind.SIGN -> Kind.SIGN
             }
             srcFile = Store.source(this, slot)
             quadFile = Store.quadFile(this, slot)
             resultFile = Store.result(this, slot)
-            title = if (kind == Kind.DOC) "Full Aadhaar" else slot.title
+            title = slot.title
             b.hint.text = when (kind) {
                 Kind.CARD -> "Drag the corners onto the edges of the card. Use the magnifier for a tight crop."
-                Kind.DOC -> "Drag the corners onto the edges of the Aadhaar (both sides). Use the magnifier for a tight crop."
                 else -> "Drag the frame around the stamp text and signature. The paper will be turned pure white."
             }
         }
@@ -111,7 +109,6 @@ class CropActivity : AppCompatActivity() {
             val q = withContext(Dispatchers.Default) {
                 when (kind) {
                     Kind.CARD -> CardDetector.detect(s)
-                    Kind.DOC -> CardDetector.detect(s, card = false)
                     else -> SignatureCleaner.suggestCrop(s)
                 }
             }
@@ -129,7 +126,7 @@ class CropActivity : AppCompatActivity() {
                 withContext(Dispatchers.Default) {
                     val warped = CardDetector.warp(s, quad)
                     val out = when (kind) {
-                        Kind.CARD, Kind.DOC -> warped
+                        Kind.CARD -> warped
                         Kind.SIGN -> SignatureCleaner.clean(warped)
                         Kind.TEMPLATE -> SignatureCleaner.makeTemplate(warped, removeInk)
                     }

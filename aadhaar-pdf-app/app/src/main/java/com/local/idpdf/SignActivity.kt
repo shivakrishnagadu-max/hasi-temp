@@ -1,7 +1,6 @@
 package com.local.idpdf
 
 import android.app.Activity
-import android.app.DatePickerDialog
 import android.os.Bundle
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -12,19 +11,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
-import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 
 /**
- * The customer signs the stamp and writes the date by hand, with a finger. The app only reminds
- * which date to write (picked by the operator, defaults to today) - it never writes on the stamp.
+ * The customer signs the stamp and writes the date by hand, with a finger. The app only shows
+ * today's date as a reminder - it never writes on the stamp.
  * Two fingers zoom and move the stamp so the small "Dt....." line is easy to write on.
  */
 class SignActivity : AppCompatActivity() {
 
     private lateinit var b: ActivitySignBinding
-    private val cal: Calendar = Calendar.getInstance()
-    private val fmt = SimpleDateFormat("dd-MM-yyyy", Locale.US)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,28 +40,12 @@ class SignActivity : AppCompatActivity() {
         b.btnZoomIn.setOnClickListener { b.pad.zoomAround(1.5f) }
         b.btnZoomOut.setOnClickListener { b.pad.zoomAround(1 / 1.5f) }
         b.btnFit.setOnClickListener { b.pad.fit() }
-        b.btnDate.setOnClickListener { askDate() }
         b.btnDone.setOnClickListener { done() }
-        showDate()
 
-        if (savedInstanceState == null) askDate()
-    }
-
-    private fun showDate() {
-        val d = fmt.format(cal.time)
-        b.btnDate.text = "Date: $d"
+        val today = SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date())
         val who = Store.cardName(this) ?: "the customer"
-        b.hint.text = "Hand the phone to $who: sign above the text and write the date $d on the \"Dt…\" line. " +
+        b.hint.text = "Hand the phone to $who: sign above the text and write today's date ($today) on the \"Dt…\" line. " +
             "Pinch with two fingers to zoom, drag with two fingers to move."
-    }
-
-    private fun askDate() {
-        DatePickerDialog(this, { _, y, m, d ->
-            cal.set(y, m, d)
-            showDate()
-        }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).apply {
-            setTitle("Which date should be written?")
-        }.show()
     }
 
     private fun done() {
