@@ -7,18 +7,17 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
-import android.graphics.RectF
-import android.graphics.Typeface
 import android.util.AttributeSet
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import kotlin.math.max
 
 /**
- * The blank stamp with a signature pad on top. The customer signs with a finger anywhere on the
- * stamp; the date (typed in by the operator) is drawn as a label that can be dragged into place.
- * Strokes and the date are kept in template-pixel coordinates so the final image is rendered at
- * the template's full resolution.
+ * The blank stamp with a handwriting pad on top. One finger writes (signature and date, both by
+ * hand); two fingers pinch to zoom and drag to move around, so small areas like the "Dt....." line
+ * are easy to write on. Strokes are kept in template-pixel coordinates, so zooming never changes the
+ * result and the final image is rendered at the template's full resolution.
  */
 class StampSignView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null) : View(ctx, attrs) {
 
@@ -27,53 +26,75 @@ class StampSignView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet?
     private val strokes = ArrayList<ArrayList<PointF>>()
     private var current: ArrayList<PointF>? = null
 
-    var dateText: String = ""
-        set(v) { field = v; invalidate() }
-    /** Date label position (left, baseline) as a fraction of the template size. */
-    var dateX = 0.30f
-    var dateY = 0.93f
-    /** Date text height as a fraction of the template height. */
-    var dateSize = 0.085f
-
     var onChange: (() -> Unit)? = null
 
     private val dp = resources.displayMetrics.density
+    private var fitScale = 1f
     private var scale = 1f
     private var offX = 0f
     private var offY = 0f
+    private val maxZoom = 8f
+
     private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val frame = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(180, 188, 200); style = Paint.Style.STROKE; strokeWidth = 1.5f * dp
     }
-    private val dateBox = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(150, 232, 119, 46); style = Paint.Style.STROKE; strokeWidth = 1.5f * dp
-        pathEffect = android.graphics.DashPathEffect(floatArrayOf(6 * dp, 4 * dp), 0f)
-    }
 
-    private var draggingDate = false
-    private var lastX = 0f
-    private var lastY = 0f
+    /** True from a second finger touching until all fingers are lifted: no writing in that time. */
+    private var gesture = false
+    private var lastMidX = 0f
+    private var lastMidY = 0f
+
+    private val scaler = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(d: ScaleGestureDetector): Boolean {
+            zoomAround(d.scaleFactor, d.focusX, d.focusY)
+            return true
+        }
+    })
 
     fun setTemplate(b: Bitmap) {
         template = b
         fit(); invalidate()
     }
 
-    fun hasSignature() = strokes.any { it.size > 1 }
+    fun hasInk() = strokes.any { it.size > 1 }
 
-    fun clearSignature() { strokes.clear(); current = null; invalidate(); onChange?.invoke() }
+    fun clearInk() { strokes.clear(); current = null; invalidate(); onChange?.invoke() }
 
     fun undo() { if (strokes.isNotEmpty()) strokes.removeAt(strokes.size - 1); invalidate(); onChange?.invoke() }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { fit() }
 
-    private fun fit() {
+    /** Show the whole stamp. */
+    fun fit() {
         val t = template ?: return
         if (width == 0 || height == 0) return
         val pad = 8 * dp
-        scale = minOf((width - 2 * pad) / t.width, (height - 2 * pad) / t.height)
+        fitScale = minOf((width - 2 * pad) / t.width, (height - 2 * pad) / t.height)
+        scale = fitScale
         offX = (width - t.width * scale) / 2
         offY = (height - t.height * scale) / 2
+        invalidate()
+    }
+
+    /** Zoom by [factor] keeping screen point (fx, fy) still. */
+    fun zoomAround(factor: Float, fx: Float = width / 2f, fy: Float = height / 2f) {
+        val ns = (scale * factor).coerceIn(fitScale, fitScale * maxZoom)
+        val k = ns / scale
+        offX = fx - (fx - offX) * k
+        offY = fy - (fy - offY) * k
+        scale = ns
+        clampPan()
+        invalidate()
+    }
+
+    /** Keep at least part of the stamp on screen; centre it when it is smaller than the view. */
+    private fun clampPan() {
+        val t = template ?: return
+        val w = t.width * scale; val h = t.height * scale
+        val m = 24 * dp
+        offX = if (w <= width) (width - w) / 2 else offX.coerceIn(width - w - m, m)
+        offY = if (h <= height) (height - h) / 2 else offY.coerceIn(height - h - m, m)
     }
 
     private fun inkPaint(templateW: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -81,17 +102,10 @@ class StampSignView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet?
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-        strokeWidth = max(2f, templateW / 260f)
+        strokeWidth = max(2f, templateW / 300f)
     }
 
-    private fun datePaint(templateH: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = INK
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-        textSize = max(8f, templateH * dateSize)
-    }
-
-    /** Draw strokes + date in template coordinates onto [c]. */
-    private fun drawContent(c: Canvas, t: Bitmap) {
+    private fun drawInk(c: Canvas, t: Bitmap) {
         val ink = inkPaint(t.width)
         for (s in strokes + listOfNotNull(current)) {
             if (s.isEmpty()) continue
@@ -106,14 +120,6 @@ class StampSignView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet?
             }
             c.drawPath(p, ink)
         }
-        if (dateText.isNotEmpty()) c.drawText(dateText, dateX * t.width, dateY * t.height, datePaint(t.height))
-    }
-
-    private fun dateBounds(t: Bitmap): RectF {
-        val p = datePaint(t.height)
-        val w = p.measureText(dateText.ifEmpty { "00-00-0000" })
-        val x = dateX * t.width; val y = dateY * t.height
-        return RectF(x, y - p.textSize, x + w, y + p.textSize * 0.25f)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -122,65 +128,75 @@ class StampSignView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet?
         canvas.translate(offX, offY)
         canvas.scale(scale, scale)
         canvas.drawBitmap(t, 0f, 0f, bmpPaint)
-        drawContent(canvas, t)
+        drawInk(canvas, t)
         canvas.restore()
         canvas.drawRect(offX, offY, offX + t.width * scale, offY + t.height * scale, frame)
-        if (dateText.isNotEmpty()) {
-            val r = dateBounds(t)
-            canvas.drawRect(offX + r.left * scale - 4 * dp, offY + r.top * scale - 4 * dp,
-                offX + r.right * scale + 4 * dp, offY + r.bottom * scale + 4 * dp, dateBox)
-        }
     }
 
-    /** Final picture at template resolution: stamp + signature + date. */
+    /** Final picture at template resolution: stamp + handwriting. */
     fun render(): Bitmap {
         val t = template ?: error("No stamp template")
         val out = Bitmap.createBitmap(t.width, t.height, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         c.drawColor(Color.WHITE)
         c.drawBitmap(t, 0f, 0f, bmpPaint)
-        drawContent(c, t)
+        drawInk(c, t)
         return out
     }
 
+    private fun toT(x: Float, y: Float) = PointF((x - offX) / scale, (y - offY) / scale)
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        val t = template ?: return false
-        val x = (e.x - offX) / scale
-        val y = (e.y - offY) / scale
+        if (template == null) return false
+        scaler.onTouchEvent(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
-                val r = dateBounds(t)
-                val slop = 14 * dp / scale
-                draggingDate = dateText.isNotEmpty() &&
-                    RectF(r.left - slop, r.top - slop, r.right + slop, r.bottom + slop).contains(x, y)
-                lastX = x; lastY = y
-                if (!draggingDate) current = arrayListOf(PointF(x, y))
+                gesture = false
+                current = arrayListOf(toT(e.x, e.y))
+                invalidate()
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Second finger: this is a zoom/move, not writing. Drop the stroke just started.
+                gesture = true
+                current = null
+                lastMidX = (e.getX(0) + e.getX(1)) / 2
+                lastMidY = (e.getY(0) + e.getY(1)) / 2
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
-                if (draggingDate) {
-                    dateX = (dateX + (x - lastX) / t.width).coerceIn(0f, 0.95f)
-                    dateY = (dateY + (y - lastY) / t.height).coerceIn(0.05f, 1f)
-                    lastX = x; lastY = y
+                if (gesture) {
+                    if (e.pointerCount >= 2) {
+                        val mx = (e.getX(0) + e.getX(1)) / 2
+                        val my = (e.getY(0) + e.getY(1)) / 2
+                        offX += mx - lastMidX; offY += my - lastMidY
+                        lastMidX = mx; lastMidY = my
+                        clampPan()
+                    }
                 } else {
                     val cur = current ?: return true
-                    for (i in 0 until e.historySize) {
-                        cur += PointF((e.getHistoricalX(i) - offX) / scale, (e.getHistoricalY(i) - offY) / scale)
-                    }
-                    cur += PointF(x, y)
+                    for (i in 0 until e.historySize) cur += toT(e.getHistoricalX(i), e.getHistoricalY(i))
+                    cur += toT(e.x, e.y)
                 }
                 invalidate()
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (draggingDate) {
-                    draggingDate = false
-                } else {
-                    current?.let { strokes += it }
-                    current = null
+            MotionEvent.ACTION_POINTER_UP -> {
+                // Re-anchor the pan on the fingers that remain.
+                if (e.pointerCount > 2) {
+                    val keep = (0 until e.pointerCount).filter { it != e.actionIndex }.take(2)
+                    lastMidX = (e.getX(keep[0]) + e.getX(keep[1])) / 2
+                    lastMidY = (e.getY(keep[0]) + e.getY(keep[1])) / 2
                 }
+            }
+            MotionEvent.ACTION_UP -> {
+                if (!gesture) current?.let { strokes += it }
+                current = null
+                gesture = false
                 invalidate()
                 onChange?.invoke()
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                current = null; gesture = false; invalidate()
             }
         }
         return true

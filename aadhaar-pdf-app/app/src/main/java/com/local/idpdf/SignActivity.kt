@@ -2,7 +2,6 @@ package com.local.idpdf
 
 import android.app.Activity
 import android.app.DatePickerDialog
-import android.content.Context
 import android.os.Bundle
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -17,69 +16,65 @@ import java.util.Calendar
 import java.util.Locale
 
 /**
- * The customer signs the stamp with a finger. The operator picks the date (defaults to today),
- * which is printed onto the stamp and can be dragged to the "Dt....." line. Positions are remembered.
+ * The customer signs the stamp and writes the date by hand, with a finger. The app only reminds
+ * which date to write (picked by the operator, defaults to today) - it never writes on the stamp.
+ * Two fingers zoom and move the stamp so the small "Dt....." line is easy to write on.
  */
 class SignActivity : AppCompatActivity() {
 
     private lateinit var b: ActivitySignBinding
     private val cal: Calendar = Calendar.getInstance()
     private val fmt = SimpleDateFormat("dd-MM-yyyy", Locale.US)
-    private val prefs by lazy { getSharedPreferences("stamp", Context.MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         b = ActivitySignBinding.inflate(layoutInflater)
         setContentView(b.root)
-        title = "Customer signature"
+        title = "Signature & date"
 
-        val tf = Store.template(this)
-        val template = try { ImageTools.loadFile(tf) } catch (_: Exception) {
+        val template = try { ImageTools.loadFile(Store.template(this)) } catch (_: Exception) {
             Toast.makeText(this, "Set up the stamp template first", Toast.LENGTH_LONG).show()
             finish(); return
         }
         b.pad.setTemplate(template)
-        b.pad.dateX = prefs.getFloat("dateX", b.pad.dateX)
-        b.pad.dateY = prefs.getFloat("dateY", b.pad.dateY)
-        b.pad.dateSize = prefs.getFloat("dateSize", b.pad.dateSize)
-
-        val who = Store.cardName(this)?.let { "Ask $it" } ?: "Ask the customer"
-        b.hint.text = "$who to sign on the stamp with a finger. Drag the date onto the \"Dt…\" line if needed."
 
         b.btnUndo.setOnClickListener { b.pad.undo() }
-        b.btnClear.setOnClickListener { b.pad.clearSignature() }
+        b.btnClear.setOnClickListener { b.pad.clearInk() }
+        b.btnZoomIn.setOnClickListener { b.pad.zoomAround(1.5f) }
+        b.btnZoomOut.setOnClickListener { b.pad.zoomAround(1 / 1.5f) }
+        b.btnFit.setOnClickListener { b.pad.fit() }
         b.btnDate.setOnClickListener { askDate() }
-        b.btnSmaller.setOnClickListener { b.pad.dateSize = (b.pad.dateSize / 1.12f).coerceAtLeast(0.03f); b.pad.invalidate() }
-        b.btnBigger.setOnClickListener { b.pad.dateSize = (b.pad.dateSize * 1.12f).coerceAtMost(0.25f); b.pad.invalidate() }
         b.btnDone.setOnClickListener { done() }
+        showDate()
 
         if (savedInstanceState == null) askDate()
+    }
+
+    private fun showDate() {
+        val d = fmt.format(cal.time)
+        b.btnDate.text = "Date: $d"
+        val who = Store.cardName(this) ?: "the customer"
+        b.hint.text = "Hand the phone to $who: sign above the text and write the date $d on the \"Dt…\" line. " +
+            "Pinch with two fingers to zoom, drag with two fingers to move."
     }
 
     private fun askDate() {
         DatePickerDialog(this, { _, y, m, d ->
             cal.set(y, m, d)
-            b.pad.dateText = fmt.format(cal.time)
+            showDate()
         }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).apply {
-            setTitle("Date to write on the stamp")
-            setOnCancelListener { if (b.pad.dateText.isEmpty()) b.pad.dateText = fmt.format(cal.time) }
+            setTitle("Which date should be written?")
         }.show()
     }
 
     private fun done() {
-        if (!b.pad.hasSignature()) {
+        if (!b.pad.hasInk()) {
             AlertDialog.Builder(this)
-                .setMessage("The customer hasn't signed yet. Hand the phone to the customer to sign on the stamp.")
+                .setMessage("Nothing written yet. Hand the phone to the customer to sign and write the date on the stamp.")
                 .setPositiveButton("OK", null)
                 .show()
             return
         }
-        if (b.pad.dateText.isEmpty()) { askDate(); return }
-        prefs.edit()
-            .putFloat("dateX", b.pad.dateX)
-            .putFloat("dateY", b.pad.dateY)
-            .putFloat("dateSize", b.pad.dateSize)
-            .apply()
         b.btnDone.isEnabled = false
         val img = b.pad.render()
         lifecycleScope.launch {
