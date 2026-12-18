@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">ID Card PDF</string>
+    <string name="share_label">ID Card PDF</string>
 </resources>

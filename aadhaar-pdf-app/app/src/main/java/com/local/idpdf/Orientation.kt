@@ -21,14 +21,17 @@ object Orientation {
         "found", "help", "uidai", "gov", "www", "aadhaar",
     )
 
-    private fun score(b: Bitmap): Double {
+    /** Score of upright text in [b], plus the upright text itself. */
+    private fun read(b: Bitmap): Pair<Double, String> {
         val text = try {
             Tasks.await(recognizer.process(InputImage.fromBitmap(b, 0)))
-        } catch (_: Exception) { return 0.0 }
+        } catch (_: Exception) { return 0.0 to "" }
         var s = 0.0
+        val sb = StringBuilder()
         for (block in text.textBlocks) for (line in block.lines) {
             // ML Kit can read rotated text too; only count text that is upright in this rotation.
             if (abs(line.angle) > 30f) continue
+            sb.append(line.text).append('\n')
             for (el in line.elements) {
                 val chars = el.text.count { it.isLetterOrDigit() }
                 val conf = el.confidence.toDouble().takeIf { it > 0 } ?: 0.5
@@ -37,7 +40,39 @@ object Orientation {
                 if (word in KEYWORDS) s += 15
             }
         }
-        return s
+        return s to sb.toString()
+    }
+
+    private fun score(b: Bitmap) = read(b).first
+
+    /** Best clockwise rotation of a whole photo (0/90/180/270) and the upright text read at it. */
+    fun analyze(src: Bitmap): Pair<Int, String> {
+        val small = ImageTools.scaleToMax(src, 1280)
+        var best = 0; var bestScore = -1.0; var bestText = ""
+        for (deg in listOf(0, 90, 270, 180)) {
+            val r = ImageTools.rotate(small, deg)
+            val (sc, t) = read(r)
+            if (r != small) r.recycle()
+            if (sc > bestScore + 1e-6) { bestScore = sc; best = deg; bestText = t }
+        }
+        if (small != src) small.recycle()
+        return if (bestScore <= 0.0) 0 to "" else best to bestText
+    }
+
+    private val FRONT_WORDS = listOf("dob", "d0b", "date of birth", "year of birth", "yob", "male", "female", "government of india")
+    private val BACK_WORDS = listOf("address", "unique identification", "authority of india", "uidai", "help@", "s/o", "d/o", "w/o", "c/o", "1947")
+    private val STAMP_WORDS = listOf("accept", "terms", "conditions", "subscriber", "agreement", "form dt", "i/we")
+
+    /** Which picture is this, judging by its text? null when it is not clear. */
+    fun classify(text: String): Slot? {
+        val t = text.lowercase()
+        val f = FRONT_WORDS.count { t.contains(it) }
+        val b = BACK_WORDS.count { t.contains(it) }
+        val s = STAMP_WORDS.count { t.contains(it) }
+        val best = maxOf(f, maxOf(b, s))
+        if (best == 0) return null
+        val winners = listOf(Slot.FRONT to f, Slot.BACK to b, Slot.SIGN to s).filter { it.second == best }
+        return winners.singleOrNull()?.first
     }
 
     private val DOB = Regex("(dob|d0b|date of birth|year of birth|yob|birth)", RegexOption.IGNORE_CASE)

@@ -20,12 +20,15 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.snackbar.Snackbar
 import com.local.idpdf.databinding.ActivityMainBinding
 import com.local.idpdf.databinding.ItemSlotBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlinx.coroutines.withContext
 import org.opencv.android.OpenCVLoader
 import java.io.File
@@ -127,7 +130,115 @@ class MainActivity : AppCompatActivity() {
                 .show()
         }
         refreshSlots()
+        if (savedInstanceState == null) handleShare(intent)
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShare(intent)
+    }
+
+    // ------------------------------------------------------------------ pictures shared into the app
+
+    private fun sharedUris(i: Intent): List<Uri> {
+        val out = LinkedHashSet<Uri>()
+        when (i.action) {
+            Intent.ACTION_SEND ->
+                IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java)?.let { out += it }
+            Intent.ACTION_SEND_MULTIPLE ->
+                IntentCompat.getParcelableArrayListExtra(i, Intent.EXTRA_STREAM, Uri::class.java)?.let { out += it }
+            else -> return emptyList()
+        }
+        i.clipData?.let { cd -> for (k in 0 until cd.itemCount) cd.getItemAt(k).uri?.let { out += it } }
+        return out.toList()
+    }
+
+    /**
+     * Pictures shared from WhatsApp / Gallery / Files: read each one, decide whether it is the card
+     * front, the back or the signed stamp from its text, and fill the matching slot. Asks only when
+     * a picture can't be told apart (or its slot is already taken by another shared picture).
+     */
+    private fun handleShare(i: Intent?) {
+        val uris = i?.let { sharedUris(it) }.orEmpty()
+        if (uris.isEmpty()) return
+        setIntent(Intent(this, MainActivity::class.java)) // don't handle the same share twice
+        if (uris.size > 3) toast("Only the first 3 pictures are used")
+        lifecycleScope.launch {
+            val added = ArrayList<Slot>()
+            var n = 0
+            for (u in uris.take(3)) {
+                n++
+                busy("Reading picture $n of ${minOf(3, uris.size)}…")
+                try {
+                    val (raw, rot, guess) = withContext(Dispatchers.Default) {
+                        val raw = ImageTools.load(this@MainActivity, u, 3200)
+                        val (rot, text) = Orientation.analyze(raw)
+                        Triple(raw, rot, Orientation.classify(text))
+                    }
+                    var slot = guess
+                    if (slot == null || slot in added) {
+                        busy(null)
+                        val preview = withContext(Dispatchers.Default) {
+                            ImageTools.rotate(ImageTools.scaleToMax(raw, 900), rot)
+                        }
+                        slot = askSlot(preview, added)
+                    }
+                    if (slot == null) continue
+                    busy(if (slot.isCard) "Cropping ${slot.title.lowercase()}…" else "Cleaning the stamp…")
+                    withContext(Dispatchers.Default) { prepareSlot(slot, raw, rot) }
+                    added += slot
+                } catch (e: Throwable) {
+                    busy(null)
+                    toast("Could not read a shared picture: ${e.message}")
+                }
+            }
+            busy(null)
+            refreshSlots()
+            invalidateOutput()
+            updateCardName()
+            when {
+                added.size == 1 -> openCrop(added[0])
+                added.isNotEmpty() -> Snackbar.make(
+                    b.root,
+                    "Added: ${added.joinToString { it.title }}. Tap Adjust to fine-tune a crop.",
+                    Snackbar.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    /** Ask which slot a shared picture belongs to. null = skip it. */
+    private suspend fun askSlot(preview: android.graphics.Bitmap, taken: List<Slot>): Slot? =
+        suspendCancellableCoroutine { cont ->
+            val options = Slot.values().filter { it !in taken }
+            val labels = options.map { it.title } + "Skip this picture"
+            val d = resources.displayMetrics.density
+            val header = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setPadding((24 * d).toInt(), (20 * d).toInt(), (24 * d).toInt(), (4 * d).toInt())
+                addView(android.widget.TextView(context).apply {
+                    text = "What is this picture?"
+                    textSize = 18f
+                    setTextColor(android.graphics.Color.rgb(27, 31, 36))
+                })
+                addView(android.widget.ImageView(context).apply {
+                    setImageBitmap(preview)
+                    adjustViewBounds = true
+                    maxHeight = (200 * d).toInt()
+                    setPadding(0, (12 * d).toInt(), 0, 0)
+                })
+            }
+            var answered = false
+            val dlg = AlertDialog.Builder(this)
+                .setCustomTitle(header)
+                .setItems(labels.toTypedArray()) { _, which ->
+                    answered = true
+                    if (cont.isActive) cont.resume(options.getOrNull(which))
+                }
+                .setOnDismissListener { if (!answered && cont.isActive) cont.resume(null) }
+                .show()
+            cont.invokeOnCancellation { dlg.dismiss() }
+        }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -259,34 +370,43 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Load -> find edges -> make upright -> save -> open the crop editor for a quick check. */
+    /**
+     * Blocking (call off the main thread): find edges / make upright / clean, and save the source,
+     * the crop frame and a ready-to-use result for [slot]. [knownRot] skips orientation detection
+     * for the stamp when it is already known.
+     */
+    private fun prepareSlot(slot: Slot, raw: android.graphics.Bitmap, knownRot: Int? = null) {
+        val ctx = this
+        val upright: android.graphics.Bitmap
+        val quad: Array<PointF>
+        if (slot.isCard) {
+            val q0 = CardDetector.detect(raw)
+            val warped = CardDetector.warp(raw, q0)
+            val base = if (warped.height > warped.width) 90 else 0
+            val rot = Orientation.bestRotation(warped, listOf(base, base + 180))
+            warped.recycle()
+            upright = ImageTools.rotate(raw, rot)
+            quad = ImageTools.order(ImageTools.rotatePoints(q0, raw.width, raw.height, rot))
+        } else {
+            val rot = knownRot ?: Orientation.bestRotation(raw, listOf(0, 90, 270, 180))
+            upright = ImageTools.rotate(raw, rot)
+            quad = SignatureCleaner.suggestCrop(upright)
+        }
+        ImageTools.saveJpeg(upright, Store.source(ctx, slot))
+        Store.saveQuad(ctx, slot, quad)
+        // Produce a result right away (so "back" in the editor still leaves a usable picture).
+        var res = CardDetector.warp(upright, quad)
+        if (!slot.isCard) res = SignatureCleaner.clean(res)
+        ImageTools.savePng(res, Store.result(ctx, slot))
+    }
+
     private fun processPicked(slot: Slot, uri: Uri) {
         busy(if (slot.isCard) "Finding the card edges…" else "Cleaning the signature…")
         lifecycleScope.launch {
             try {
                 withContext(Dispatchers.Default) {
-                    val ctx = this@MainActivity
-                    val raw = ImageTools.load(ctx, uri, if (slot.isCard) 3200 else 2600)
-                    val upright: android.graphics.Bitmap
-                    val quad: Array<PointF>
-                    if (slot.isCard) {
-                        val q0 = CardDetector.detect(raw)
-                        val warped = CardDetector.warp(raw, q0)
-                        val base = if (warped.height > warped.width) 90 else 0
-                        val rot = Orientation.bestRotation(warped, listOf(base, base + 180))
-                        warped.recycle()
-                        upright = ImageTools.rotate(raw, rot)
-                        quad = ImageTools.order(ImageTools.rotatePoints(q0, raw.width, raw.height, rot))
-                    } else {
-                        val rot = Orientation.bestRotation(raw, listOf(0, 90, 270, 180))
-                        upright = ImageTools.rotate(raw, rot)
-                        quad = SignatureCleaner.suggestCrop(upright)
-                    }
-                    ImageTools.saveJpeg(upright, Store.source(ctx, slot))
-                    Store.saveQuad(ctx, slot, quad)
-                    // Produce a result right away (so "back" in the editor still leaves a usable picture).
-                    var res = CardDetector.warp(upright, quad)
-                    if (!slot.isCard) res = SignatureCleaner.clean(res)
-                    ImageTools.savePng(res, Store.result(ctx, slot))
+                    val raw = ImageTools.load(this@MainActivity, uri, if (slot.isCard) 3200 else 2600)
+                    prepareSlot(slot, raw)
                 }
                 busy(null)
                 refreshSlots()
